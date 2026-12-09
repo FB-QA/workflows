@@ -49,6 +49,11 @@ traps, and what counts as P1 there. It is read from the base branch, never from 
    severity, turns, cost). The job **fails** if the review did not finish or skipped
    files, so a skim can no longer pass as green.
 
+**Reactions on the PR description** show the state at a glance, one at a time:
+👀 while a review runs and whenever it has not passed (incomplete, or any P1/P2 still
+open and unresolved, from this run or an earlier one); 👍 only when it passed. Each
+run removes the other reaction, including ones left as `claude[bot]` by older versions.
+
 Do not add `track_progress`: it forces the action's tag mode, which turns the review
 prompt into "custom instructions" under a generic task. That is why, until December
 2026, reviews ran 5-7 turns on the default model and never ran the review procedure.
