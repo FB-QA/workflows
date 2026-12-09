@@ -266,11 +266,24 @@ jobs:
                           if p == f or p.endswith("/" + f):
                               opened.add(f)
                   elif name == "Bash":
+                      # Whole-file reads through the shell count too: `cat [-n] f`
+                      # and `git show REF:f`. Partial reads (sed -n, head, grep)
+                      # do not. Claude Code allows read-only shell commands
+                      # without a grant, and the model often reads with `cat -n`.
                       cmd = str(inp.get("command", ""))
-                      if cmd.startswith("git show"):
-                          for f in scope:
-                              if ":" + f in cmd:
-                                  opened.add(f)
+                      for seg in re.split(r"[;|&\n]+", cmd):
+                          words = seg.strip().split()
+                          if not words:
+                              continue
+                          if words[0] == "cat":
+                              for w in words[1:]:
+                                  for f in scope:
+                                      if w == f or w.endswith("/" + f):
+                                          opened.add(f)
+                          elif words[:2] == ["git", "show"]:
+                              for f in scope:
+                                  if any(w.endswith(":" + f) for w in words[2:]):
+                                      opened.add(f)
               for msg in data if isinstance(data, list) else []:
                   if isinstance(msg, dict) and msg.get("type") == "result":
                       turns = msg.get("num_turns", "?")
