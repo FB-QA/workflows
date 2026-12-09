@@ -11,7 +11,7 @@ repo carries only a thin caller:
 name: Claude code review
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 concurrency:
   group: claude-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -22,12 +22,36 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
+      actions: read
     uses: FB-QA/workflows/.github/workflows/claude-code-review.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
 Edit the reusable workflow here once; the change reaches every caller on its next PR.
+
+Each repo also commits a short **`REVIEW.md`** at its root: what the app is, its known
+traps, and what counts as P1 there. It is read from the base branch, never from the PR.
+
+### How a review runs
+
+1. **Prepare** (shell): works out the files to review and writes them, their diff, the
+   PR description, `REVIEW.md` and Claude's earlier findings to `.claude-review/`. A
+   PR that is opened, reopened or marked ready gets a full review. Later pushes review
+   only the files changed since the last review that **completed**, so a cancelled
+   run never leaves a push unreviewed.
+2. **Review** (Claude, `opus`, high effort): opens every file in scope in full, reads
+   the callers of what changed, goes through a fixed checklist (logic, data, access,
+   timing, failure, contract, platform), verifies each suspicion against the code and
+   posts every P1 and P2 inline.
+3. **Gate** (shell): reads Claude's own transcript, checks every file in scope was
+   actually opened, and writes one summary comment (`N of N files read`, counts by
+   severity, turns, cost). The job **fails** if the review did not finish or skipped
+   files, so a skim can no longer pass as green.
+
+Do not add `track_progress`: it forces the action's tag mode, which turns the review
+prompt into "custom instructions" under a generic task. That is why, until December
+2026, reviews ran 5-7 turns on the default model and never ran the review procedure.
 
 ### What a review comment looks like
 
@@ -54,11 +78,11 @@ Three rules keep the thread readable, all enforced from the prompt:
 - **Fixed severity scale.** `P1` (a real user hits this and something breaks),
   `P2` (wrong under plausible conditions), `P3` (worth knowing). No other labels —
   an invented vocabulary per run cannot be triaged.
-- **Cap of 8 findings** per run, highest severity first; the remainder are named in
-  one line each on the tracking comment.
+- **Every P1 and P2 is posted**; at most 5 P3s. Findings that cannot be anchored to a
+  diff line are listed on the summary comment.
 - **Dedupe across pushes.** Inline comments accumulate on every `synchronize` and are
-  never resolved, so the reviewer reads its own existing comments first and never
-  re-flags the same `file:line`.
+  never resolved, so the reviewer is given its own earlier findings and does not
+  repeat them.
 
 ### Tests
 
@@ -76,15 +100,15 @@ things that fail *silently* in production:
    `error_max_turns` with `permission_denials_count: 6`, all of them a reaction-removal
    line whose allowlist entry was perfect. Check 1 passed it; check 2 exists because of
    it.
-3. The output contract above is still present. Remove any part of it and the reviewer
-   reverts to 200-word forensic prose, which is what it does unconstrained.
-
-Turns are the binding constraint, not tokens. The review fans out to several subagents
-before it posts anything, so anything that wastes turns — a denied command, a tracking
-comment rewritten a dozen times — costs findings, not tidiness. `--max-turns` is 60.
+3. The output contract and the depth rules are still present: the P1/P2/P3 scale, the
+   lede and fold, "open every file", callers, the Gate step that fails the job, a
+   pinned `--model`, and no `track_progress`, `Task`/`Agent`, `gh` or `Write` grant.
 
 CI runs it on every push and PR to this repo.
 
 **This repo is public** so any FB-QA repo (private or not) can call it. It contains
 **no secrets** — each caller passes its own `CLAUDE_CODE_OAUTH_TOKEN`. Per-repo setup:
-install the Claude GitHub App and add that secret (`claude setup-token`).
+install the Claude GitHub App, add that secret (`claude setup-token`), and commit a
+`REVIEW.md`. The token draws on that Claude subscription's usage limits; a full Opus
+review of a large PR is several dollars of usage, which is why later pushes review
+only what changed.

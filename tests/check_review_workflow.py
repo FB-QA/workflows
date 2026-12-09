@@ -9,7 +9,7 @@ Two classes of bug this catches, both of which have actually happened:
    posts anything. The instruction reads fine and does nothing. A dedupe step
    was written this way once — hence this check.
 
-2. The output contract drifts back out. The whole point of the prompt is that
+2. The output contract or the depth rules drift back out. The whole point of the prompt is that
    inline comments have a fixed severity scale, a plain-English lede, a word
    ceiling and a finding cap. Delete any one of those and the reviewer reverts
    to 200-word forensic prose, which is what it does when unconstrained.
@@ -119,8 +119,6 @@ def main() -> int:
             )
 
     # 2. The output contract. Each of these is load-bearing; see module docstring.
-    check("--comment" in prompt, "the review command must pass --comment, or the "
-          "upstream plugin's step 7 stops before posting anything")
     check(re.search(r"\bP1\b.*\n?.*\bP2\b", prompt, re.DOTALL) is not None,
           "the fixed P1/P2/P3 severity scale is missing — without it the reviewer "
           "invents a new label vocabulary on every run")
@@ -128,29 +126,50 @@ def main() -> int:
           "the <details> fold is missing — the forensics belong behind it, not in the lede")
     check(re.search(r"\b60 words\b", prompt) is not None,
           "the 60-word ceiling on the visible lede is missing")
-    check(re.search(r"at most 8 findings", prompt) is not None,
-          "the 8-finding cap is missing")
-    check("pulls/" in prompt and "comments" in prompt,
-          "the dedupe step (read existing claude[bot] inline comments) is missing")
+    check("earlier-findings.txt" in prompt,
+          "the dedupe input (earlier-findings.txt) is missing from the prompt")
+    check("confirmed: true" in prompt,
+          "inline comments must be posted with confirmed: true, or the action buffers "
+          "and may drop them")
 
-    # 3. The no-delegation rule, and its backstop. A subagent starts in the
+    # 3. Depth. The 2026-12 audit found reviews that read 3 of 36 files and called
+    # it done. The prompt must demand every file and the callers; the Gate step
+    # must check it from the transcript and fail the job when it is not met.
+    check("Open EVERY file" in prompt,
+          "the prompt no longer requires opening every file in scope")
+    check(re.search(r"callers", prompt) is not None,
+          "the prompt no longer requires checking the callers of changed code "
+          "(that is where regressions are caught)")
+    check("Gate" in source and "sys.exit(0 if complete else 1)" in source,
+          "the Gate step that fails the job on an incomplete review is missing")
+    check("--json-schema" in source,
+          "--json-schema is missing — the Gate step reads the result from structured_output")
+    check(re.search(r"--model\s+\S+", source) is not None,
+          "no --model in claude_args — the action would fall back to its default model")
+
+    # 4. Mode. track_progress FORCES tag mode, which demotes `prompt` to custom
+    # instructions under the action's own task: the review procedure never runs.
+    check(re.search(r"^\s*track_progress:", source, re.MULTILINE) is None,
+          "track_progress is back — it forces tag mode and the review prompt stops "
+          "being the task (FB-QA/recipe audit, 2026-12-09)")
+
+    # 5. The no-delegation rule, and its backstop. A subagent starts in the
     # BACKGROUND and reports asynchronously; a one-shot runner has no "later", so
     # ending the turn kills every outstanding agent and the review posts nothing.
-    # FB-QA/bbbk #228 died this way six runs in a row, green every time, zero of
-    # five agents ever completing. The prompt rule is the fix; the missing `Task`
-    # entry is the backstop. Both are checked because the failure is SILENT —
-    # delete either and the next big PR reviews itself into the void.
+    # FB-QA/bbbk #228 died this way six runs in a row, green every time.
     check(re.search(r"Do NOT delegate to a subagent", prompt) is not None,
-          "the no-delegation rule is missing from the prompt — the reviewer will "
-          "fan out to background agents, end its turn, and post nothing")
+          "the no-delegation rule is missing from the prompt")
     check(re.search(r"\bBACKGROUND\b", prompt) is not None,
-          "the prompt no longer explains WHY delegation fails (agents run in the "
-          "background and die when the turn ends) — without the reason the rule "
-          "reads as arbitrary and gets ignored on a big diff")
-    check("Task" not in re.search(r'--allowedTools\s+"([^"]*)"', source).group(1)
-          if re.search(r'--allowedTools\s+"([^"]*)"', source) else True,
-          "`Task` is back in --allowedTools — that is the subagent-spawn grant, and "
-          "the reviewer must not be able to delegate in a one-shot run")
+          "the prompt no longer explains WHY delegation fails")
+    allowed = re.search(r'--allowedTools\s+"([^"]*)"', source)
+    allowed_text = allowed.group(1) if allowed else ""
+    check(not re.search(r"(^|,)\s*(Task|Agent)\b", allowed_text),
+          "`Task`/`Agent` is in --allowedTools — the reviewer must not delegate in a one-shot run")
+    check("Bash(gh" not in allowed_text,
+          "a `gh` command is back in --allowedTools — the Prepare step hands the model "
+          "everything it needs from GitHub as files, so the model needs no gh")
+    check("Write" not in re.split(r"[,(]", allowed_text),
+          "Write is in --allowedTools — the reviewer must not change files")
 
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
