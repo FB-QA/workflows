@@ -303,7 +303,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, re, subprocess, sys
+          import glob, json, os, pathlib, re, subprocess, sys
 
           env = os.environ
           scope = [l for l in pathlib.Path(".claude-review/scope.txt").read_text().splitlines() if l]
@@ -343,9 +343,17 @@ jobs:
                               continue
                           if words[0] == "cat":
                               for w in words[1:]:
-                                  for f in scope:
-                                      if w == f or w.endswith("/" + f):
-                                          opened.add(f)
+                                  # A shell glob (`cat -n e2e/pages/*.ts`) reads every
+                                  # file it matches: expand it against this checkout,
+                                  # the same tree the model read. Before this, a
+                                  # glob read counted as "not opened" (recipe PR 103).
+                                  names = [w]
+                                  if glob.has_magic(w):
+                                      names = [os.path.relpath(m) for m in glob.glob(w) if os.path.isfile(m)]
+                                  for n in names:
+                                      for f in scope:
+                                          if n == f or n.endswith("/" + f):
+                                              opened.add(f)
                           elif words[:2] == ["git", "show"]:
                               for f in scope:
                                   if any(w.endswith(":" + f) for w in words[2:]):
