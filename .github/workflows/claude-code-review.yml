@@ -232,7 +232,7 @@ jobs:
             --allowedTools "Read,Grep,Glob,LS,TodoWrite,mcp__github_inline_comment__create_inline_comment,mcp__github_ci,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git blame:*),Bash(git ls-files:*),Bash(git grep:*),Bash(git rev-parse:*),Bash(git merge-base:*)"
 
       - name: Gate — coverage and summary
-        if: always() && steps.scope.outcome == 'success'
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
         env:
           COUNT: ${{ steps.scope.outputs.count }}
           MODE: ${{ steps.scope.outputs.mode }}
