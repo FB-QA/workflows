@@ -142,6 +142,10 @@ def main() -> int:
           "(that is where regressions are caught)")
     check("Gate" in source and "sys.exit(0 if complete else 1)" in source,
           "the Gate step that fails the job on an incomplete review is missing")
+    check("glob.has_magic" in source,
+          "the Gate no longer expands shell globs: `cat -n dir/*.ts` reads every file "
+          "it matches, and without expansion a full review is marked incomplete "
+          "(FB-QA/recipe PR 103, 2026-12-09)")
     check("--json-schema" in source,
           "--json-schema is missing — the Gate step reads the result from structured_output")
     check(re.search(r"--model\s+\S+", source) is not None,
