@@ -382,7 +382,7 @@ jobs:
               lines += [out["summary"], ""]
           if not scope:
               # Carry the last completed review's own words forward.
-              keep = [l for l in prev.splitlines()[1:] if l.strip() and not l.startswith(("<!--", "<sub>", "**Claude review", "✅", "👀", "⚠️"))]
+              keep = [l for l in prev.splitlines()[1:] if l.strip() and not l.startswith(("<!--", "<sub>", "**Claude review", "✅", "👀", "⚠️", "🔄"))]
               if keep:
                   lines += ["> " + l for l in keep] + [""]
           if out.get("not_posted"):
