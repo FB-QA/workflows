@@ -143,6 +143,13 @@ jobs:
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "Scope: $MODE from ${FROM:0:7}, $COUNT file(s)"; cat .claude-review/scope.txt
 
+          # Reactions on the PR description show the state at a glance, never both:
+          # 👀 = not passed yet (reviewing, findings, or incomplete), 👍 = passed.
+          gh api "repos/$REPO/issues/$PR/reactions?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .content == "+1") | .id' \
+            | while read -r rid; do gh api -X DELETE "repos/$REPO/issues/$PR/reactions/$rid" || true; done
+          gh api "repos/$REPO/issues/$PR/reactions" -f content=eyes > /dev/null || true
+
           if [ "$MODE" = incremental ]; then WHAT="the $COUNT file(s) changed since \`${FROM:0:7}\`"; else WHAT="all $COUNT file(s)"; fi
           BODY=$(printf '%s\n**Claude review** — reviewing %s at `%s`…\n\n<!-- reviewed-sha: %s -->\n' "$MARKER" "$WHAT" "${HEAD_SHA:0:7}" "${LAST:-none}")
           if [ -n "$COMMENT_ID" ]; then
@@ -234,6 +241,7 @@ jobs:
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           STRUCTURED: ${{ steps.claude.outputs.structured_output }}
+          APP_TOKEN: ${{ steps.claude.outputs.github_token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
@@ -266,11 +274,24 @@ jobs:
                           if p == f or p.endswith("/" + f):
                               opened.add(f)
                   elif name == "Bash":
+                      # Whole-file reads through the shell count too: `cat [-n] f`
+                      # and `git show REF:f`. Partial reads (sed -n, head, grep)
+                      # do not. Claude Code allows read-only shell commands
+                      # without a grant, and the model often reads with `cat -n`.
                       cmd = str(inp.get("command", ""))
-                      if cmd.startswith("git show"):
-                          for f in scope:
-                              if ":" + f in cmd:
-                                  opened.add(f)
+                      for seg in re.split(r"[;|&\n]+", cmd):
+                          words = seg.strip().split()
+                          if not words:
+                              continue
+                          if words[0] == "cat":
+                              for w in words[1:]:
+                                  for f in scope:
+                                      if w == f or w.endswith("/" + f):
+                                          opened.add(f)
+                          elif words[:2] == ["git", "show"]:
+                              for f in scope:
+                                  if any(w.endswith(":" + f) for w in words[2:]):
+                                      opened.add(f)
               for msg in data if isinstance(data, list) else []:
                   if isinstance(msg, dict) and msg.get("type") == "result":
                       turns = msg.get("num_turns", "?")
@@ -311,6 +332,35 @@ jobs:
           last = re.findall(r"reviewed-sha: ([0-9a-f]{40})", prev)
           reviewed = head if complete else (last[-1] if last else "none")
           lines.append(f"<!-- reviewed-sha: {reviewed} -->")
+          # Verdict for the reactions: passed = complete with no P1/P2 in this run.
+          # With nothing new to review, the last completed review's verdict stands.
+          # Also counts P1/P2 findings from EARLIER runs that are still open: a
+          # thread that is unresolved and not outdated (its lines unchanged).
+          q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+                 reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login} body}}}}}}}"""
+          owner, name = env["REPO"].split("/")
+          res = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={env['PR']}"],
+                               capture_output=True, text=True)
+          open_blocking = None
+          try:
+              nodes = json.loads(res.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+              open_blocking = 0
+              for t in nodes:
+                  c = (t["comments"]["nodes"] or [{}])[0]
+                  who = ((c.get("author") or {}).get("login") or "")
+                  if t["isResolved"] or t["isOutdated"] or not who.startswith("claude"):
+                      continue
+                  if re.match(r"\*\*P[12]\b", c.get("body", "")):
+                      open_blocking += 1
+          except (KeyError, TypeError, json.JSONDecodeError):
+              print("could not read review threads:", res.stderr[:300])
+          if len(scope) == 0 and open_blocking is None:
+              passed = "<!-- verdict: passed -->" in prev
+          else:
+              passed = complete and open_blocking == 0
+          if open_blocking:
+              lines.insert(-1, f"<sub>{open_blocking} P1/P2 finding(s) still open on this PR.</sub>")
+          lines.append(f"<!-- verdict: {'passed' if passed else 'open'} -->")
           body = "\n".join(lines)
 
           cid = env.get("COMMENT_ID")
@@ -318,6 +368,26 @@ jobs:
               subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{env['REPO']}/issues/comments/{cid}", "-f", f"body={body}"], check=True, stdout=subprocess.DEVNULL)
           else:
               subprocess.run(["gh", "api", f"repos/{env['REPO']}/issues/{env['PR']}/comments", "-f", f"body={body}"], check=True, stdout=subprocess.DEVNULL)
+
+          # Reactions: 👍 only when the review completed with no P1 or P2 open from
+          # this run; otherwise 👀. Never both. Earlier versions reacted as
+          # claude[bot]; those are removed with the App token when it is available.
+          want, drop = ("+1", "eyes") if passed else ("eyes", "+1")
+          def gh(args, token=None):
+              e = dict(os.environ)
+              if token:
+                  e["GH_TOKEN"] = token
+              return subprocess.run(["gh", "api", *args], env=e, capture_output=True, text=True)
+          base = f"repos/{env['REPO']}/issues/{env['PR']}/reactions"
+          for login, token in (("github-actions[bot]", None), ("claude[bot]", env.get("APP_TOKEN"))):
+              if login == "claude[bot]" and not token:
+                  continue
+              r = gh([f"{base}?per_page=100", "--jq", f'.[] | select(.user.login == "{login}") | "\\(.id) \\(.content)"'], token)
+              for row in r.stdout.splitlines():
+                  rid, content = row.split(" ", 1)
+                  if login == "claude[bot]" or content == drop:
+                      gh(["-X", "DELETE", f"{base}/{rid}"], token)
+          gh([base, "-f", f"content={want}"])
 
           with open(env["GITHUB_STEP_SUMMARY"], "a") as s:
               s.write(body + "\n")

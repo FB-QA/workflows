@@ -147,6 +147,12 @@ def main() -> int:
     check(re.search(r"--model\s+\S+", source) is not None,
           "no --model in claude_args — the action would fall back to its default model")
 
+    # 3b. Reactions on the PR description: 👀 until passed, 👍 only when passed,
+    # never both (Freddi, 2026-12-09). The Gate decides; Prepare resets to 👀.
+    check("content=eyes" in source and "+1" in source and "verdict" in source,
+          "the 👀/👍 reaction handling is missing — the PR description must show "
+          "the review state, one reaction at a time")
+
     # 4. Mode. track_progress FORCES tag mode, which demotes `prompt` to custom
     # instructions under the action's own task: the review procedure never runs.
     check(re.search(r"^\s*track_progress:", source, re.MULTILINE) is None,
