@@ -52,7 +52,7 @@ traps, and what counts as P1 there. It is read from the base branch, never from 
 **Reactions on the PR description** show the state at a glance, one at a time:
 👀 while a review runs and whenever it has not passed (incomplete, or any P1/P2 still
 open and unresolved, from this run or an earlier one); 👍 only when it passed. Each
-run removes the other reaction, including ones left as `claude[bot]` by older versions.
+run removes the other one. 👀/👍 left as `claude[bot]` by versions before December 2026 cannot be removed by the workflow (the Claude App token is revoked when its step ends); remove those by hand on PRs that still have them.
 
 Do not add `track_progress`: it forces the action's tag mode, which turns the review
 prompt into "custom instructions" under a generic task. That is why, until December
