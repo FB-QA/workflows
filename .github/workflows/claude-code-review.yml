@@ -324,6 +324,15 @@ jobs:
                   elif isinstance(node, list):
                       for v in node:
                           yield from walk(v)
+              def walk_results(node):
+                  if isinstance(node, dict):
+                      if node.get("type") == "tool_result":
+                          yield node
+                      for v in node.values():
+                          yield from walk_results(v)
+                  elif isinstance(node, list):
+                      for v in node:
+                          yield from walk_results(v)
               for use in walk(data):
                   name, inp = use.get("name"), use.get("input") or {}
                   if name == "Read":
@@ -358,6 +367,31 @@ jobs:
                               for f in scope:
                                   if any(w.endswith(":" + f) for w in words[2:]):
                                       opened.add(f)
+              # However the model chose to read (Read, cat, a glob, a for-loop,
+              # git show), what counts is what it SAW: a file is opened when
+              # lines from its start, middle and end all came back in tool output.
+              # A partial read (head, sed -n, grep) misses at least one of them.
+              seen = []
+              for node in walk_results(data):
+                  c = node.get("content")
+                  if isinstance(c, str):
+                      seen.append(c)
+                  elif isinstance(c, list):
+                      seen += [x.get("text", "") for x in c if isinstance(x, dict)]
+              seen_text = "\n".join(seen)
+              for f in scope:
+                  if f in opened:
+                      continue
+                  try:
+                      rows = [l.strip() for l in pathlib.Path(f).read_text(errors="replace").splitlines()]
+                  except OSError:
+                      continue
+                  rows = [l for l in rows if len(l) >= 12]
+                  if not rows:
+                      continue
+                  probes = {rows[0], rows[len(rows) // 2], rows[-1]}
+                  if all(p in seen_text for p in probes):
+                      opened.add(f)
               for msg in data if isinstance(data, list) else []:
                   if isinstance(msg, dict) and msg.get("type") == "result":
                       turns = msg.get("num_turns", "?")

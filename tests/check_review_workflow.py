@@ -146,6 +146,10 @@ def main() -> int:
           "the Gate no longer expands shell globs: `cat -n dir/*.ts` reads every file "
           "it matches, and without expansion a full review is marked incomplete "
           "(FB-QA/recipe PR 103, 2026-12-09)")
+    check("walk_results" in source and "probes" in source,
+          "the Gate no longer counts a file as opened from what came back in tool "
+          "output; command parsing alone misses `for f in dir/*.ts; do cat -n $f; done` "
+          "(FB-QA/recipe PR 103 re-run, 2026-12-09)")
     check("--json-schema" in source,
           "--json-schema is missing — the Gate step reads the result from structured_output")
     check(re.search(r"--model\s+\S+", source) is not None,
