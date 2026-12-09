@@ -149,9 +149,14 @@ def main() -> int:
 
     # 3b. Reactions on the PR description: 👀 until passed, 👍 only when passed,
     # never both (Freddi, 2026-12-09). The Gate decides; Prepare resets to 👀.
-    check("content=eyes" in source and "+1" in source and "verdict" in source,
+    check("reactions.py eyes" in source and '"+1" if passed else "eyes"' in source and "verdict" in source,
           "the 👀/👍 reaction handling is missing — the PR description must show "
           "the review state, one reaction at a time")
+    # 3c. Summary and reactions post as claude[bot]: the App token is minted once
+    # and handed to the action, so the action does not revoke it mid-job.
+    check("github-app-token-exchange" in source and "github_token: ${{ env.GH_TOKEN }}" in source
+          and "Revoke Claude token" in source,
+          "the Claude App token is not minted up front, passed to the action and revoked at the end")
 
     # 4. Mode. track_progress FORCES tag mode, which demotes `prompt` to custom
     # instructions under the action's own task: the review procedure never runs.
