@@ -46,7 +46,7 @@ traps, and what counts as P1 there. It is read from the base branch, never from 
    posts every P1 and P2 inline.
 3. **Gate** (shell): reads Claude's own transcript, checks every file in scope was
    actually opened, and writes the summary comment, posted fresh at the bottom of the
-   PR each run and headed **✅ Claude review complete: passed**, **👀 ... not passed**
+   PR each run and headed **🔄 in progress**, then **✅ Claude review of `abc1234` complete: passed**, **👀 ... not passed**
    or **⚠️ incomplete** (`N of N files read`, counts by severity, turns, cost). The job **fails** if the review did not finish or skipped
    files, so a skim can no longer pass as green.
 
