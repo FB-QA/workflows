@@ -45,14 +45,21 @@ traps, and what counts as P1 there. It is read from the base branch, never from 
    timing, failure, contract, platform), verifies each suspicion against the code and
    posts every P1 and P2 inline.
 3. **Gate** (shell): reads Claude's own transcript, checks every file in scope was
-   actually opened, and writes one summary comment (`N of N files read`, counts by
-   severity, turns, cost). The job **fails** if the review did not finish or skipped
+   actually opened, and writes the summary comment, posted fresh at the bottom of the
+   PR each run and headed **✅ Claude review complete: passed**, **👀 ... not passed**
+   or **⚠️ incomplete** (`N of N files read`, counts by severity, turns, cost). The job **fails** if the review did not finish or skipped
    files, so a skim can no longer pass as green.
 
 **Reactions on the PR description** show the state at a glance, one at a time:
 👀 while a review runs and whenever it has not passed (incomplete, or any P1/P2 still
 open and unresolved, from this run or an earlier one); 👍 only when it passed. Each
-run removes the other one. 👀/👍 left as `claude[bot]` by versions before December 2026 cannot be removed by the workflow (the Claude App token is revoked when its step ends); remove those by hand on PRs that still have them.
+run removes the other one.
+
+**Everything posts as `claude[bot]`.** The first step mints the Claude GitHub App
+token (the same OIDC exchange the action uses) and hands it to the action, so the
+summary, reactions and inline findings share one identity and the token lives until
+the last step revokes it. If the exchange fails, the run falls back to the workflow
+token and posts as `github-actions[bot]`.
 
 Do not add `track_progress`: it forces the action's tag mode, which turns the review
 prompt into "custom instructions" under a generic task. That is why, until December

@@ -74,7 +74,9 @@ jobs:
       BASE_REF: ${{ github.event.pull_request.base.ref }}
       ACTION: ${{ github.event.action }}
       MARKER: "<!-- claude-review-summary -->"
-      GH_TOKEN: ${{ github.token }}
+      # The workflow's own token. Used only to tidy comments and reactions that
+      # older versions left as github-actions[bot]. Everything else posts as Claude.
+      ACTIONS_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -84,11 +86,65 @@ jobs:
           # persist-credentials stays true: claude-code-action runs its own git fetch.
           # Accepted residual on PRIVATE repos with trusted authors only.
 
+      - name: Claude identity
+        # Mint the Claude GitHub App token once, here, the same way the action does
+        # (OIDC -> Anthropic token exchange), so the summary comment and the 👀/👍
+        # reactions show as claude[bot] like the inline findings. The action is given
+        # this token, so it does not revoke it mid-job; the last step revokes it.
+        # If the exchange fails (e.g. a PR that edits this workflow), everything
+        # falls back to the workflow token and posts as github-actions[bot].
+        run: |
+          set -uo pipefail
+          APP=""
+          OIDC=$(curl -sS --max-time 15 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=claude-code-github-action" | jq -r '.value // empty') || OIDC=""
+          if [ -n "$OIDC" ]; then
+            APP=$(curl -sS --max-time 20 -X POST -H "Authorization: Bearer $OIDC" \
+              https://api.anthropic.com/api/github/github-app-token-exchange | jq -r '.token // .app_token // empty') || APP=""
+          fi
+          if [ -n "$APP" ]; then
+            echo "::add-mask::$APP"
+            echo "GH_TOKEN=$APP" >> "$GITHUB_ENV"
+            echo "CLAUDE_APP_TOKEN=1" >> "$GITHUB_ENV"
+            echo "Posting as $(GH_TOKEN=$APP gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>/dev/null || echo claude[bot])"
+          else
+            echo "::warning::Could not get the Claude App token; posting as github-actions[bot]."
+            echo "GH_TOKEN=$ACTIONS_TOKEN" >> "$GITHUB_ENV"
+            echo "CLAUDE_APP_TOKEN=0" >> "$GITHUB_ENV"
+          fi
+
       - name: Prepare review scope
         id: scope
         run: |
           set -euo pipefail
           mkdir -p .claude-review
+          # One reaction helper for Prepare and Gate: leaves exactly one review
+          # reaction on the PR description (claude[bot]'s), removing the other kind
+          # and any left by github-actions[bot] in older versions.
+          cat > .claude-review-reactions.py <<'RX'
+          import json, os, subprocess, sys
+          want = sys.argv[1]
+          base = f"repos/{os.environ['REPO']}/issues/{os.environ['PR']}/reactions"
+          me = "claude[bot]" if os.environ.get("CLAUDE_APP_TOKEN") == "1" else "github-actions[bot]"
+          def gh(args, token=None):
+              e = dict(os.environ)
+              if token:
+                  e["GH_TOKEN"] = token
+              return subprocess.run(["gh", "api", *args], capture_output=True, text=True, env=e)
+          r = gh([f"{base}?per_page=100"])
+          rows = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip().startswith("[") else []
+          for x in rows:
+              who, what = (x.get("user") or {}).get("login"), x.get("content")
+              if what not in ("eyes", "+1") or who not in ("claude[bot]", "github-actions[bot]"):
+                  continue
+              if who == me and what == want:
+                  continue
+              token = os.environ.get("ACTIONS_TOKEN") if who == "github-actions[bot]" else None
+              if who == "claude[bot]" and me != "claude[bot]":
+                  continue  # cannot remove Claude's without its token
+              gh(["-X", "DELETE", f"{base}/{x['id']}"], token)
+          gh([base, "-f", f"content={want}"])
+          RX
           git fetch --quiet origin "$BASE_REF"
           MB=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA")
 
@@ -145,18 +201,19 @@ jobs:
 
           # Reactions on the PR description show the state at a glance, never both:
           # 👀 = not passed yet (reviewing, findings, or incomplete), 👍 = passed.
-          gh api "repos/$REPO/issues/$PR/reactions?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and .content == "+1") | .id' \
-            | while read -r rid; do gh api -X DELETE "repos/$REPO/issues/$PR/reactions/$rid" || true; done
-          gh api "repos/$REPO/issues/$PR/reactions" -f content=eyes > /dev/null || true
+          python3 .claude-review-reactions.py eyes || true
 
           if [ "$MODE" = incremental ]; then WHAT="the $COUNT file(s) changed since \`${FROM:0:7}\`"; else WHAT="all $COUNT file(s)"; fi
           BODY=$(printf '%s\n**Claude review** — reviewing %s at `%s`…\n\n<!-- reviewed-sha: %s -->\n' "$MARKER" "$WHAT" "${HEAD_SHA:0:7}" "${LAST:-none}")
+          # A fresh summary comment at the bottom of the conversation for every run,
+          # so "review complete" is the newest thing on the PR. The old one goes
+          # (deleted with the token of whoever posted it).
           if [ -n "$COMMENT_ID" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -f body="$BODY" > /dev/null
-          else
-            COMMENT_ID=$(gh api "repos/$REPO/issues/$PR/comments" -f body="$BODY" --jq .id)
+            AUTHOR=$(gh api "repos/$REPO/issues/comments/$COMMENT_ID" --jq .user.login 2>/dev/null || echo "")
+            if [ "$AUTHOR" = "github-actions[bot]" ]; then T="$ACTIONS_TOKEN"; else T="$GH_TOKEN"; fi
+            GH_TOKEN="$T" gh api -X DELETE "repos/$REPO/issues/comments/$COMMENT_ID" > /dev/null 2>&1 || true
           fi
+          COMMENT_ID=$(gh api "repos/$REPO/issues/$PR/comments" -f body="$BODY" --jq .id)
           echo "comment_id=$COMMENT_ID" >> "$GITHUB_OUTPUT"
 
       - name: Review
@@ -166,6 +223,8 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The Claude App token minted above (or the workflow token as fallback).
+          github_token: ${{ env.GH_TOKEN }}
           # Inline comments post when made, not after a classifier pass.
           classify_inline_comments: "false"
           # The model's full transcript in the Actions log. Without it a review that
@@ -305,21 +364,27 @@ jobs:
           finished = env.get("CLAUDE_OUTCOME") == "success" and bool(out)
           complete = len(scope) == 0 or (finished and not missing)
 
+          prev = json.loads(pathlib.Path(".claude-review/summary-comment.json").read_text() or "{}").get("body", "")
           if len(scope) == 0:
-              head_line = "No reviewable files changed since the last review."
+              head_line = "no files changed since the last completed review, so its result stands."
           elif complete:
               p1, p2, p3 = out.get("p1", 0), out.get("p2", 0), out.get("p3", 0)
               total = p1 + p2 + p3
-              found = f"{total} finding{'s' if total != 1 else ''} — {p1} P1, {p2} P2, {p3} P3." if total else "No issues found."
+              found = f"{total} finding{'s' if total != 1 else ''} posted ({p1} P1, {p2} P2, {p3} P3)." if total else "no issues found."
               head_line = f"{found} {len(scope)} of {len(scope)} files read."
           else:
               why = "did not finish" if not finished else f"skipped {len(missing)} of {len(scope)} files"
-              head_line = f"⚠️ Review incomplete: it {why} ({result_kind}). This push is not reviewed; re-run the job."
+              head_line = f"it {why} ({result_kind}). This push is not reviewed; re-run the job."
 
           scope_note = (f"files changed since `{env['FROM'][:7]}`" if env.get("MODE") == "incremental" else "whole PR")
-          lines = [env["MARKER"], f"**Claude review** of `{head[:7]}` ({scope_note}): {head_line}", ""]
+          lines = [env["MARKER"], "@@STATUS@@", "", f"`{head[:7]}` ({scope_note}): {head_line}", ""]
           if out.get("summary") and complete and scope:
               lines += [out["summary"], ""]
+          if not scope:
+              # Carry the last completed review's own words forward.
+              keep = [l for l in prev.splitlines()[1:] if l.strip() and not l.startswith(("<!--", "<sub>", "**Claude review", "✅", "👀", "⚠️"))]
+              if keep:
+                  lines += ["> " + l for l in keep] + [""]
           if out.get("not_posted"):
               lines += ["**Not posted inline:**"] + [f"- {x}" for x in out["not_posted"]] + [""]
           if missing and scope and finished:
@@ -327,7 +392,6 @@ jobs:
           cost_txt = f", ${cost:.2f}" if isinstance(cost, (int, float)) else ""
           lines.append(f"<sub>{turns} turns{cost_txt} · [run]({env['RUN_URL']})</sub>")
           # The marker the next run reads: only a COMPLETE review moves it forward.
-          prev = json.loads(pathlib.Path(".claude-review/summary-comment.json").read_text() or "{}").get("body", "")
           last = re.findall(r"reviewed-sha: ([0-9a-f]{40})", prev)
           reviewed = head if complete else (last[-1] if last else "none")
           lines.append(f"<!-- reviewed-sha: {reviewed} -->")
@@ -360,6 +424,13 @@ jobs:
           if open_blocking:
               lines.insert(-1, f"<sub>{open_blocking} P1/P2 finding(s) still open on this PR.</sub>")
           lines.append(f"<!-- verdict: {'passed' if passed else 'open'} -->")
+          if not complete:
+              status = "⚠️ **Claude review incomplete**"
+          elif passed:
+              status = "✅ **Claude review complete: passed**"
+          else:
+              status = "👀 **Claude review complete: not passed** (P1/P2 findings to fix)"
+          lines[1] = status
           body = "\n".join(lines)
 
           cid = env.get("COMMENT_ID")
@@ -368,26 +439,19 @@ jobs:
           else:
               subprocess.run(["gh", "api", f"repos/{env['REPO']}/issues/{env['PR']}/comments", "-f", f"body={body}"], check=True, stdout=subprocess.DEVNULL)
 
-          # Reactions: 👍 only when passed, otherwise 👀, never both. Only our own
-          # (github-actions[bot]) reactions can be removed: the Claude App token is
-          # revoked when the action step ends, so 👀/👍 left as claude[bot] by the
-          # pre-December version stay until someone removes them by hand.
-          want, drop = ("+1", "eyes") if passed else ("eyes", "+1")
-          def gh(args):
-              return subprocess.run(["gh", "api", *args], capture_output=True, text=True)
-          base = f"repos/{env['REPO']}/issues/{env['PR']}/reactions"
-          r = gh([f"{base}?per_page=100", "--jq", '.[] | select(.user.login == "github-actions[bot]") | "\\(.id) \\(.content)"'])
-          if r.returncode == 0:
-              for row in r.stdout.splitlines():
-                  parts = row.split()
-                  if len(parts) == 2 and parts[1] == drop:
-                      gh(["-X", "DELETE", f"{base}/{parts[0]}"])
-          else:
-              print("could not list reactions:", r.stderr[:300])
-          gh([base, "-f", f"content={want}"])
+          # Reactions: 👍 only when passed, otherwise 👀, never both.
+          subprocess.run(["python3", ".claude-review-reactions.py", "+1" if passed else "eyes"])
 
           with open(env["GITHUB_STEP_SUMMARY"], "a") as s:
               s.write(body + "\n")
           print(body)
           sys.exit(0 if complete else 1)
           PY
+
+      - name: Revoke Claude token
+        if: always()
+        run: |
+          if [ "${CLAUDE_APP_TOKEN:-0}" = "1" ]; then
+            curl -q -sS --max-time 10 -X DELETE -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" "${GITHUB_API_URL:-https://api.github.com}/installation/token" || true
+          fi
