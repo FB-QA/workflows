@@ -232,7 +232,7 @@ jobs:
             --allowedTools "Read,Grep,Glob,LS,TodoWrite,mcp__github_inline_comment__create_inline_comment,mcp__github_ci,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git blame:*),Bash(git ls-files:*),Bash(git grep:*),Bash(git rev-parse:*),Bash(git merge-base:*)"
 
       - name: Gate — coverage and summary
-        if: always() && steps.scope.outcome == 'success'
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
         env:
           COUNT: ${{ steps.scope.outputs.count }}
           MODE: ${{ steps.scope.outputs.mode }}
@@ -241,7 +241,6 @@ jobs:
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           STRUCTURED: ${{ steps.claude.outputs.structured_output }}
-          APP_TOKEN: ${{ steps.claude.outputs.github_token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
@@ -369,24 +368,22 @@ jobs:
           else:
               subprocess.run(["gh", "api", f"repos/{env['REPO']}/issues/{env['PR']}/comments", "-f", f"body={body}"], check=True, stdout=subprocess.DEVNULL)
 
-          # Reactions: 👍 only when the review completed with no P1 or P2 open from
-          # this run; otherwise 👀. Never both. Earlier versions reacted as
-          # claude[bot]; those are removed with the App token when it is available.
+          # Reactions: 👍 only when passed, otherwise 👀, never both. Only our own
+          # (github-actions[bot]) reactions can be removed: the Claude App token is
+          # revoked when the action step ends, so 👀/👍 left as claude[bot] by the
+          # pre-December version stay until someone removes them by hand.
           want, drop = ("+1", "eyes") if passed else ("eyes", "+1")
-          def gh(args, token=None):
-              e = dict(os.environ)
-              if token:
-                  e["GH_TOKEN"] = token
-              return subprocess.run(["gh", "api", *args], env=e, capture_output=True, text=True)
+          def gh(args):
+              return subprocess.run(["gh", "api", *args], capture_output=True, text=True)
           base = f"repos/{env['REPO']}/issues/{env['PR']}/reactions"
-          for login, token in (("github-actions[bot]", None), ("claude[bot]", env.get("APP_TOKEN"))):
-              if login == "claude[bot]" and not token:
-                  continue
-              r = gh([f"{base}?per_page=100", "--jq", f'.[] | select(.user.login == "{login}") | "\\(.id) \\(.content)"'], token)
+          r = gh([f"{base}?per_page=100", "--jq", '.[] | select(.user.login == "github-actions[bot]") | "\\(.id) \\(.content)"'])
+          if r.returncode == 0:
               for row in r.stdout.splitlines():
-                  rid, content = row.split(" ", 1)
-                  if login == "claude[bot]" or content == drop:
-                      gh(["-X", "DELETE", f"{base}/{rid}"], token)
+                  parts = row.split()
+                  if len(parts) == 2 and parts[1] == drop:
+                      gh(["-X", "DELETE", f"{base}/{parts[0]}"])
+          else:
+              print("could not list reactions:", r.stderr[:300])
           gh([base, "-f", f"content={want}"])
 
           with open(env["GITHUB_STEP_SUMMARY"], "a") as s:
