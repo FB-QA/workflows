@@ -204,7 +204,7 @@ jobs:
           python3 .claude-review-reactions.py eyes || true
 
           if [ "$MODE" = incremental ]; then WHAT="the $COUNT file(s) changed since \`${FROM:0:7}\`"; else WHAT="all $COUNT file(s)"; fi
-          BODY=$(printf '%s\n**Claude review** — reviewing %s at `%s`…\n\n<!-- reviewed-sha: %s -->\n' "$MARKER" "$WHAT" "${HEAD_SHA:0:7}" "${LAST:-none}")
+          BODY=$(printf '%s\n🔄 **Claude review in progress** — reviewing %s at `%s`…\n\n<!-- reviewed-sha: %s -->\n' "$MARKER" "$WHAT" "${HEAD_SHA:0:7}" "${LAST:-none}")
           # A fresh summary comment at the bottom of the conversation for every run,
           # so "review complete" is the newest thing on the PR. The old one goes
           # (deleted with the token of whoever posted it).
@@ -382,7 +382,7 @@ jobs:
               lines += [out["summary"], ""]
           if not scope:
               # Carry the last completed review's own words forward.
-              keep = [l for l in prev.splitlines()[1:] if l.strip() and not l.startswith(("<!--", "<sub>", "**Claude review", "✅", "👀", "⚠️"))]
+              keep = [l for l in prev.splitlines()[1:] if l.strip() and not l.startswith(("<!--", "<sub>", "**Claude review", "✅", "👀", "⚠️", "🔄"))]
               if keep:
                   lines += ["> " + l for l in keep] + [""]
           if out.get("not_posted"):
@@ -425,11 +425,17 @@ jobs:
               lines.insert(-1, f"<sub>{open_blocking} P1/P2 finding(s) still open on this PR.</sub>")
           lines.append(f"<!-- verdict: {'passed' if passed else 'open'} -->")
           if not complete:
-              status = "⚠️ **Claude review incomplete**"
+              status = f"⚠️ **Claude review of `{head[:7]}` incomplete**"
           elif passed:
-              status = "✅ **Claude review complete: passed**"
+              status = f"✅ **Claude review of `{head[:7]}` complete: passed**"
           else:
-              status = "👀 **Claude review complete: not passed** (P1/P2 findings to fix)"
+              status = f"👀 **Claude review of `{head[:7]}` complete: not passed** (P1/P2 findings to fix)"
+          # Each push gets its own review. If another push landed while this one
+          # ran, say so, so "complete" is never read as covering the newer code.
+          now = subprocess.run(["gh", "api", f"repos/{env['REPO']}/pulls/{env['PR']}", "--jq", ".head.sha"],
+                               capture_output=True, text=True).stdout.strip()
+          if now and now != head:
+              status += f"\n\n🔄 A newer push (`{now[:7]}`) has arrived; its review starts next and replaces this comment."
           lines[1] = status
           body = "\n".join(lines)
 
